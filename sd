@@ -1,0 +1,249 @@
+plugins {
+    id 'fabric-loom' version '1.14-SNAPSHOT'
+}
+
+version = '1.0.0'
+group = 'ru.punishmenu'
+
+dependencies {
+    minecraft 'com.mojang:minecraft:1.21.11'
+    mappings loom.officialMojangMappings()
+    modImplementation 'net.fabricmc:fabric-loader:0.18.1'
+}
+
+java {
+    toolchain.languageVersion = JavaLanguageVersion.of(21)
+}
+
+tasks.withType(JavaCompile).configureEach {
+    options.encoding = 'UTF-8'
+    options.release = 21
+}
+
+package ru.punishmenu.mixin;
+
+import net.minecraft.client.gui.components.ChatComponent;
+import net.minecraft.network.chat.Component;
+import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.injection.At;
+import org.spongepowered.asm.mixin.injection.ModifyVariable;
+import ru.punishmenu.NickLinker;
+
+@Mixin(ChatComponent.class)
+public class ChatComponentMixin {
+    @ModifyVariable(
+            method = "addMessage(Lnet/minecraft/network/chat/Component;Lnet/minecraft/network/chat/MessageSignature;Lnet/minecraft/client/GuiMessageTag;)V",
+            at = @At("HEAD"),
+            argsOnly = true)
+    private Component punishmenu$linkNick(Component message) {
+        return NickLinker.process(message);
+    }
+}
+
+package ru.punishmenu.mixin;
+
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.screens.ChatScreen;
+import net.minecraft.network.chat.ClickEvent;
+import net.minecraft.network.chat.Style;
+import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.injection.At;
+import org.spongepowered.asm.mixin.injection.Inject;
+import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
+import ru.punishmenu.NickLinker;
+import ru.punishmenu.PunishScreen;
+
+@Mixin(ChatScreen.class)
+public class ChatScreenMixin {
+    @Inject(method = "handleComponentClicked", at = @At("HEAD"), cancellable = true)
+    private void punishmenu$openMenu(Style style, boolean insert, CallbackInfoReturnable<Boolean> cir) {
+        // Shift+клик оставляем обычным (вставка ника)
+        if (insert || !(style.getClickEvent() instanceof ClickEvent.RunCommand run)) return;
+        if (!run.command().startsWith(NickLinker.PREFIX)) return;
+
+        String nick = run.command().substring(NickLinker.PREFIX.length());
+        Minecraft.getInstance().setScreen(new PunishScreen(nick));
+        cir.setReturnValue(true);
+    }
+}
+
+package ru.punishmenu;
+
+import net.minecraft.client.gui.GuiGraphics;
+import net.minecraft.client.gui.components.Button;
+import net.minecraft.client.gui.components.Tooltip;
+import net.minecraft.client.gui.screens.ChatScreen;
+import net.minecraft.client.gui.screens.Screen;
+import net.minecraft.network.chat.Component;
+
+public class PunishScreen extends Screen {
+    private static final String MUTE = "tempmute";
+    private static final String BAN = "tempban";
+    private static final String PERM = "ban";
+
+    private record Punishment(String label, String command, String time, String reason) {}
+
+    private static final Punishment[] LIST = {
+            new Punishment("3.01 Капс — мут 30м", MUTE, "30m", "3.01 Капс"),
+            new Punishment("3.02 Оскорбления — мут 30м", MUTE, "30m", "3.02 Оскорбление"),
+            new Punishment("3.02 Оск. команды — мут 180м", MUTE, "180m", "3.02 Оскорбление команды проекта"),
+            new Punishment("3.03 Упом. родных — мут 60м", MUTE, "60m", "3.03 Упоминание родных"),
+            new Punishment("3.03 Оск. родных — мут 300м", MUTE, "300m", "3.03 Оскорбление родных"),
+            new Punishment("3.04 Флуд — мут 30м", MUTE, "30m", "3.04 Флуд/спам"),
+            new Punishment("3.04 Флуд — мут 60м", MUTE, "60m", "3.04 Флуд/спам"),
+            new Punishment("3.05 Символы — мут 30м", MUTE, "30m", "3.05 Злоупотребление символами"),
+            new Punishment("3.06 Войс — мут 30м", MUTE, "30m", "3.06 Помеха в голосовом чате"),
+            new Punishment("3.06 Войс — мут 60м", MUTE, "60m", "3.06 Помеха в голосовом чате"),
+            new Punishment("3.07 Конфликты — мут 180м", MUTE, "180m", "3.07 Провокация/конфликт"),
+            new Punishment("3.08 Ложь — мут 180м", MUTE, "180m", "3.08 Ложная информация"),
+            new Punishment("3.08 Ложь — бан 3д", BAN, "3d", "3.08 Ложная информация"),
+            new Punishment("3.09 Попрошайка — мут 60м", MUTE, "60m", "3.09 Попрошайничество"),
+            new Punishment("3.10 Выдача за адм. — бан 7д", BAN, "7d", "3.10 Выдача себя за администрацию"),
+            new Punishment("3.10 Выдача за адм. — навсегда", PERM, "", "3.10 Выдача себя за администрацию"),
+            new Punishment("3.11 Читы/баги — мут 300м", MUTE, "300m", "3.11 Читы/баги"),
+            new Punishment("3.11 Читы/баги — бан 15д", BAN, "15d", "3.11 Читы/баги"),
+            new Punishment("3.12 Пошлость — мут 180м", MUTE, "180m", "3.12 Непристойный контент"),
+            new Punishment("3.12 Пошлость — бан 3д", BAN, "3d", "3.12 Непристойный контент"),
+    };
+
+    private final String nick;
+
+    public PunishScreen(String nick) {
+        super(Component.literal("Наказать: " + nick));
+        this.nick = nick;
+    }
+
+    @Override
+    protected void init() {
+        int w = Math.min(180, (width - 30) / 2);
+        int rows = (LIST.length + 1) / 2;
+        for (int i = 0; i < LIST.length; i++) {
+            Punishment p = LIST[i];
+            String command = "/" + p.command() + " " + nick + " "
+                    + (p.time().isEmpty() ? "" : p.time() + " ") + p.reason();
+            int x = i < rows ? width / 2 - w - 3 : width / 2 + 3;
+            int y = 22 + (i % rows) * 19;
+            addRenderableWidget(Button.builder(Component.literal(p.label()),
+                            // Команда вставляется в чат: проверьте и нажмите Enter
+                            b -> minecraft.setScreen(new ChatScreen(command, false)))
+                    .bounds(x, y, w, 18)
+                    .tooltip(Tooltip.create(Component.literal(command)))
+                    .build());
+        }
+        addRenderableWidget(Button.builder(Component.literal("Отмена"), b -> onClose())
+                .bounds(width / 2 - 50, 24 + rows * 19, 100, 18)
+                .build());
+    }
+
+    @Override
+    public void render(GuiGraphics graphics, int mouseX, int mouseY, float delta) {
+        super.render(graphics, mouseX, mouseY, delta);
+        graphics.drawCenteredString(font, title, width / 2, 8, 0xFFFFFFFF);
+    }
+
+    @Override
+    public boolean isPauseScreen() {
+        return false;
+    }
+}
+
+package ru.punishmenu;
+
+import net.minecraft.network.chat.*;
+import net.minecraft.util.StringDecomposer;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
+public final class NickLinker {
+    public static final String PREFIX = "/punishmenu ";
+
+    // Формат чата: "0★ (L) | Royter4 » тп"
+    private static final Pattern NICK = Pattern.compile("★[^|]*\\|\\s*([A-Za-z0-9_]{3,16})\\s*»");
+
+    public static Component process(Component message) {
+        StringBuilder text = new StringBuilder();
+        List<Style> styles = new ArrayList<>();
+        // Разбирает и обычные стили, и цветовые коды §
+        StringDecomposer.iterateFormatted(message, Style.EMPTY, (index, style, codePoint) -> {
+            text.appendCodePoint(codePoint);
+            for (int i = 0; i < Character.charCount(codePoint); i++) styles.add(style);
+            return true;
+        });
+
+        Matcher m = NICK.matcher(text);
+        if (!m.find()) return message;
+
+        String nick = m.group(1);
+        int from = m.start(1), to = m.end(1);
+        MutableComponent result = Component.empty();
+
+        int start = 0;
+        for (int i = 1; i <= text.length(); i++) {
+            boolean split = i == text.length() || i == from || i == to
+                    || !styles.get(i).equals(styles.get(start));
+            if (!split) continue;
+
+            Style style = styles.get(start);
+            if (start >= from && start < to) {
+                style = style
+                        .withClickEvent(new ClickEvent.RunCommand(PREFIX + nick))
+                        .withHoverEvent(new HoverEvent.ShowText(
+                                Component.literal("§cНаказать §f" + nick + "\n§7Нажмите ЛКМ")));
+            }
+            result.append(Component.literal(text.substring(start, i)).setStyle(style));
+            start = i;
+        }
+        return result;
+    }
+}
+
+{
+  "schemaVersion": 1,
+  "id": "punishmenu",
+  "version": "1.0.0",
+  "name": "Punish Menu",
+  "description": "Меню наказаний по клику на ник в чате",
+  "environment": "client",
+  "mixins": ["punishmenu.mixins.json"],
+  "depends": { "minecraft": "1.21.11", "fabricloader": ">=0.18.1", "java": ">=21" }
+}
+
+{
+  "required": true,
+  "package": "ru.punishmenu.mixin",
+  "compatibilityLevel": "JAVA_21",
+  "client": ["ChatComponentMixin", "ChatScreenMixin"],
+  "injectors": { "defaultRequire": 1 }
+}
+
+name: build
+on: [push, workflow_dispatch]
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: 9.2.0
+      - run: gradle build --no-daemon
+      - uses: actions/upload-artifact@v4
+        with:
+          name: punishmenu-jar
+          path: build/libs/*.jar
+
+pluginManagement {
+    repositories {
+        maven { url = 'https://maven.fabricmc.net/' }
+        mavenCentral()
+        gradlePluginPortal()
+    }
+}
+rootProject.name = 'punishmenu'
